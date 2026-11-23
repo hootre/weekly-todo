@@ -73,6 +73,9 @@
   const periodDays = () => (S.view === 'month' ? monthDays() : weekDays());
   const plansOn = d => S.plans.filter(p => p.day === d).sort(bySort);
   const note = key => S.notes[key] || (S.notes[key] = { key, content: null, rest: false });
+  // 가벼운 할 일(청소·심부름 등): 요일 카드 아래 입력칸으로 추가. 진행 중 작업 · 진행률엔 안 들어감
+  const isTodo = p => p.kind === 'todo';
+  const workOn = d => plansOn(d).filter(p => !isTodo(p));
   const planTitle = p => { const t = p.task_id && taskById(p.task_id); return t ? t.title : (p.title || '(제목 없음)'); };
   const keywords = () => (S.settings.cal_keyword || '동준').split(',').map(x => x.trim()).filter(Boolean);
 
@@ -362,26 +365,27 @@
   }
   function assignTask(taskId, day, idx = Infinity, goal = null) {
     const plan = { id: uuid(), task_id: taskId, title: null, goal, day, done: false, sort: 0, kind: null, created_at: new Date().toISOString() };
-    const list = plansOn(day);
+    const list = workOn(day);
     list.splice(Math.min(idx, list.length), 0, plan);
     S.plans.push(plan);
     const ops = resort(list, plan.id);
     return [{ op: 'insert', table: 'plans', row: planRow(plan) }, ...ops];
   }
-  function addFreePlan(title, day) {
-    const list = plansOn(day);
-    const plan = { id: uuid(), task_id: null, title, goal: null, day, done: false, sort: ((list.at(-1)?.sort) || 0) + 10, kind: null, created_at: new Date().toISOString() };
+  function addFreePlan(title, day, kind = null) {
+    const list = plansOn(day).filter(x => isTodo(x) === (kind === 'todo'));
+    const plan = { id: uuid(), task_id: null, title, goal: null, day, done: false, sort: ((list.at(-1)?.sort) || 0) + 10, kind, created_at: new Date().toISOString() };
     S.plans.push(plan);
     return [{ op: 'insert', table: 'plans', row: planRow(plan) }];
   }
   function movePlan(planId, day, idx = Infinity) {
     const p = planById(planId); if (!p) return [];
     const oldDay = p.day; p.day = day;
-    const list = plansOn(day).filter(x => x.id !== p.id);
+    const same = x => isTodo(x) === isTodo(p); // 작업은 작업끼리, 가벼운 할 일은 그것끼리
+    const list = plansOn(day).filter(x => x.id !== p.id && same(x));
     list.splice(Math.min(idx, list.length), 0, p);
     const ops = resort(list, p.id);
     ops.push({ op: 'update', table: 'plans', id: p.id, row: { day, sort: p.sort } });
-    if (oldDay !== day) ops.push(...resort(plansOn(oldDay)));
+    if (oldDay !== day) ops.push(...resort(plansOn(oldDay).filter(same)));
     return ops;
   }
   function removePlan(p) {
@@ -400,19 +404,17 @@
     return [...ops, ...removePlan(p)];
   }
   async function persistSeq(...groups) { for (const g of groups) { if (!(await persist(g))) return false; } return true; }
-  function quickAdd(text, day) {
-    const t = S.tasks.find(x => x.source !== 'gcal' && x.status !== '완료' && x.title === text);
-    return t ? assignTask(t.id, day) : addFreePlan(text, day);
-  }
+  // 요일 카드 · 날짜 시트 아래 입력칸 = 가벼운 할 일 (작업 목록과 안 엮임)
+  const quickAdd = (text, day) => addFreePlan(text, day, 'todo');
   function togglePlan(p, done = !p.done) {
     p.done = done; render();
     persist([{ op: 'update', table: 'plans', id: p.id, row: { done } }]);
     if (S.sheet?.type === 'day') refreshSheet();
     if (!done) return;
     haptic(15);
-    const chk = $(`.item.plan[data-id="${p.id}"] .check`); if (chk) chk.classList.add('pop');
-    const td = today(), todays = plansOn(td);
-    if (p.day === td && todays.length > 1 && todays.every(x => x.done)) { haptic([20, 40, 20]); toast('오늘 할 일 끝! 수고했어요 🎉'); return; }
+    const chk = $(`.item[data-id="${p.id}"] .check`); if (chk) chk.classList.add('pop');
+    const td = today(), todays = workOn(td);
+    if (!isTodo(p) && p.day === td && todays.length > 1 && todays.every(x => x.done)) { haptic([20, 40, 20]); toast('오늘 할 일 끝! 수고했어요 🎉'); return; }
     const t = p.task_id && taskById(p.task_id);
     if (t && t.status !== '완료' && !S.plans.some(x => x.task_id === t.id && !x.done && x.id !== p.id)) {
       toast(`“${short(t.title)}” 작업도 완료로 바꿀까요?`, '작업 완료', () => { updateTask(t, { status: '완료' }); refreshSheet(); });
@@ -603,7 +605,6 @@
     $$('.view-seg button').forEach(b => b.classList.toggle('on', b.dataset.v === S.view));
     renderHeader(); renderTray();
     if (S.view === 'week') { renderStrip(); renderWeekNote(); renderRollover(); renderWeek(); } else renderMonth();
-    $('#task-titles').innerHTML = S.tasks.filter(t => t.source !== 'gcal' && t.status !== '완료').map(t => `<option value="${esc(t.title)}"></option>`).join('');
     if (!S.sortablesReady) initSortables();
   }
 
@@ -615,13 +616,13 @@
       title = `${m.getFullYear()}년 ${m.getMonth() + 1}월`;
       rel = diff === 0 ? '이번 달' : diff === 1 ? '다음 달' : diff === -1 ? '지난 달' : diff > 0 ? `${diff}달 후` : `${-diff}달 전`;
       const prefix = `${m.getFullYear()}-${pad(m.getMonth() + 1)}-`;
-      ps = S.plans.filter(p => p.day.startsWith(prefix));
+      ps = S.plans.filter(p => p.day.startsWith(prefix) && !isTodo(p));
     } else {
       const days = weekDays(), ws = S.weekStart, we = addDays(ws, 6);
       title = `${ws.getMonth() + 1}.${ws.getDate()} – ${we.getMonth() + 1}.${we.getDate()}`;
       const diff = Math.round((ws - mondayOf(new Date())) / (7 * 864e5));
       rel = diff === 0 ? '이번 주' : diff === 1 ? '다음 주' : diff === -1 ? '지난 주' : diff > 0 ? `${diff}주 후` : `${-diff}주 전`;
-      ps = S.plans.filter(p => days.includes(p.day));
+      ps = S.plans.filter(p => days.includes(p.day) && !isTodo(p));
     }
     const done = ps.filter(p => p.done).length;
     $('#week-range').textContent = title;
@@ -632,7 +633,7 @@
   function renderStrip() {
     const days = weekDays(), td = today();
     $$('.strip-day').forEach((el, i) => {
-      const d = days[i], ps = plansOn(d), dn = ps.filter(p => p.done).length, rest = S.notes['day:' + d]?.rest;
+      const d = days[i], ps = workOn(d), dn = ps.filter(p => p.done).length, rest = S.notes['day:' + d]?.rest;
       const cls = [...eventsOn(d).filter(t => t.status !== '완료').map(clientOf), ...ps.filter(p => !p.done).map(clientOfPlan)];
       el.classList.toggle('is-today', d === td);
       el.classList.toggle('is-rest', !!rest && !ps.length);
@@ -709,6 +710,10 @@
       <button class="check" type="button" data-act="toggle-plan" aria-label="체크">${ICON.check}</button>
       <div class="item-body"><div class="item-title">${titleHTML(planTitle(p))}${p.goal ? ` <span class="goal">${esc(p.goal)}</span>` : ''}</div>${meta}</div></li>`;
   }
+  function todoHTML(p) {
+    return `<li class="item todo ${p.done ? 'is-done' : ''}" data-kind="todo" data-id="${p.id}" data-act="open-plan">
+      <button class="check" type="button" data-act="toggle-plan" aria-label="체크">${ICON.check}</button><span class="todo-t">${esc(p.title || '')}</span></li>`;
+  }
   function eventHTML(t) {
     const cal = t.source === 'gcal', done = t.status === '완료';
     return `<div class="event ${done ? 'is-done' : ''}" ${kc(clientOf(t))} data-act="open-event" data-id="${t.id}">
@@ -718,7 +723,7 @@
   function renderWeek() {
     const days = weekDays(), td = today();
     $$('.day').forEach((art, i) => {
-      const d = days[i], ps = plansOn(d), dn = ps.filter(p => p.done).length, nt = S.notes['day:' + d];
+      const d = days[i], ps = workOn(d), todos = plansOn(d).filter(isTodo), dn = ps.filter(p => p.done).length, nt = S.notes['day:' + d];
       art.dataset.day = d;
       art.classList.toggle('is-today', d === td);
       art.classList.toggle('is-weekend', i >= 5);
@@ -739,7 +744,7 @@
         + (nt?.content ? `<div class="day-memo" data-act="open-memo" data-day="${d}">${esc(nt.content)}</div>` : '');
       $('.events', art).innerHTML = eventsOn(d).map(eventHTML).join('');
       const ul = $('.day-list', art); ul.dataset.day = d; ul.innerHTML = ps.map(planHTML).join('');
-      $('.quick-add input', art).placeholder = `+ ${DOW[i]}요일에 추가`;
+      const tl = $('.todo-list', art); tl.dataset.day = d; tl.innerHTML = todos.map(todoHTML).join('');
     });
   }
   function renderMonth() {
@@ -749,7 +754,7 @@
       const d = days[i];
       if (!d) { cell.hidden = true; return; }
       cell.hidden = false;
-      const dt = fromYmd(d), ps = plansOn(d), evs = eventsOn(d), nt = S.notes['day:' + d];
+      const dt = fromYmd(d), ps = workOn(d), todos = plansOn(d).filter(isTodo), evs = eventsOn(d), nt = S.notes['day:' + d];
       cell.dataset.day = d; $('.mdrop', cell).dataset.day = d; $('.mdrop', cell).innerHTML = '';
       cell.classList.toggle('out', dt.getMonth() !== mm);
       cell.classList.toggle('today', d === td);
@@ -764,8 +769,9 @@
       const items = [
         ...evs.map(t => ({ c: clientOf(t), title: (t.source === 'gcal' ? '' : '⏰ ') + splitClient(t.source === 'gcal' ? compactTitle(t.title) : t.title)[1], done: t.status === '완료', cal: true })),
         ...ps.map(p => ({ c: clientOfPlan(p), title: splitClient(planTitle(p))[1], done: p.done, cal: false })),
+        ...todos.map(p => ({ c: null, title: p.title || '', done: p.done, cal: false, todo: true })),
       ];
-      $('.mbody', cell).innerHTML = items.slice(0, max).map(x => `<span class="mi ${x.cal ? 'cal' : ''} ${x.done ? 'done' : ''}" ${kc(x.c)} title="${esc(x.c || '')}">${esc(x.title)}</span>`).join('')
+      $('.mbody', cell).innerHTML = items.slice(0, max).map(x => `<span class="mi ${x.cal ? 'cal' : ''} ${x.todo ? 'todo' : ''} ${x.done ? 'done' : ''}" ${kc(x.c)} title="${esc(x.c || '')}">${esc(x.title)}</span>`).join('')
         + (items.length > max ? `<span class="mmore">+${items.length - max}</span>` : '');
     });
   }
@@ -776,14 +782,14 @@
       week.insertAdjacentHTML('beforeend', `<article class="day card" data-i="${i}">
         <header class="day-head"></header><div class="day-extra"></div><div class="events"></div>
         <ul class="day-list"></ul>
-        <form class="quick-add" data-i="${i}"><input type="text" enterkeyhint="done" list="task-titles" autocomplete="off" aria-label="${DOW[i]}요일에 추가"></form>
+        <ul class="todo-list"></ul>
+        <form class="quick-add" data-i="${i}"><input type="text" enterkeyhint="done" autocomplete="off" placeholder="+ 가벼운 할 일 (청소·심부름)" aria-label="${DOW[i]}요일 가벼운 할 일 추가"></form>
       </article>`);
       strip.insertAdjacentHTML('beforeend', `<div class="strip-day" data-act="jump-day" data-i="${i}" role="button" tabindex="0"><span class="d"></span><span class="n"></span><span class="c"></span><ul class="strip-drop" data-strip="1"></ul></div>`);
     }
     for (let i = 0; i < 42; i++) {
       mgrid.insertAdjacentHTML('beforeend', `<div class="mcell" data-act="open-mday" data-i="${i}" role="button" tabindex="0"><div class="mhead"><span class="mnum"></span><span class="mmemo" title="메모 있음" hidden>📝</span><span class="mcount"></span></div><div class="mbody"></div><ul class="mdrop" data-strip="1"></ul></div>`);
     }
-    document.body.insertAdjacentHTML('beforeend', '<datalist id="task-titles"></datalist>');
   }
 
   // ================= drag & drop =================
@@ -795,25 +801,27 @@
       delay: 200, delayOnTouchOnly: true, touchStartThreshold: 6,
       scroll: true, scrollSensitivity: 90, scrollSpeed: 16, bubbleScroll: true,
       draggable: '.item', ghostClass: 'sortable-ghost', chosenClass: 'sortable-chosen',
-      onStart() { S.dragging = true; document.body.classList.add('is-dragging'); haptic(10); },
+      onStart(e) { S.dragging = true; document.body.classList.add('is-dragging'); document.body.classList.toggle('drag-todo', e.item?.dataset.kind === 'todo'); haptic(10); },
       onEnd: onDragEnd,
     };
     // 진행 중 목록은 다음 할 날 순서로 자동 정렬 → 목록 안에서 순서 바꾸기는 끔 (요일로 끌어가기 · 요일에서 되돌리기는 그대로)
     Sortable.create($('#backlog'), { ...common, sort: false, group: { name: 'board', pull: true, put: (to, from, el) => el.dataset.kind === 'plan' } });
     Sortable.create($('#upcoming'), { ...common, sort: false, group: { name: 'board', pull: 'clone', put: false } });
-    $$('.day-list').forEach(el => Sortable.create(el, { ...common, group: { name: 'board', pull: true, put: true } }));
-    $$('.strip-drop, .mdrop').forEach(el => Sortable.create(el, { ...common, sort: false, draggable: '.never-drag', emptyInsertThreshold: 0, group: { name: 'board', pull: false, put: true } }));
+    // 작업 칸과 가벼운 할 일 칸은 서로 안 섞임 (요일 줄 · 달력 칸에 놓으면 그날로 옮겨짐)
+    $$('.day-list').forEach(el => Sortable.create(el, { ...common, group: { name: 'board', pull: true, put: ['board'] } }));
+    $$('.todo-list').forEach(el => Sortable.create(el, { ...common, group: { name: 'todo', pull: true, put: ['todo'] } }));
+    $$('.strip-drop, .mdrop').forEach(el => Sortable.create(el, { ...common, sort: false, draggable: '.never-drag', emptyInsertThreshold: 0, group: { name: 'board', pull: false, put: ['board', 'todo'] } }));
   }
   function onDragEnd(evt) {
     S.dragging = false; S.lastDragEnd = Date.now();
-    document.body.classList.remove('is-dragging');
+    document.body.classList.remove('is-dragging', 'drag-todo');
     const el = evt.item, kind = el.dataset.kind, id = el.dataset.id, to = evt.to, from = evt.from;
     let ops = [], seq = null;
     if (!(from === to && evt.oldIndex === evt.newIndex)) {
       const toDay = to.dataset.day;
       const idx = to.dataset.strip ? Infinity : evt.newIndex;
       if (toDay && kind === 'task') { ops = assignTask(id, toDay, idx, taskById(id)?.source === 'gcal' ? '준비' : null); toastAssigned(id, toDay); }
-      else if (toDay && kind === 'plan') ops = movePlan(id, toDay, idx);
+      else if (toDay && (kind === 'plan' || kind === 'todo')) ops = movePlan(id, toDay, idx);
       else if (to.id === 'backlog' && kind === 'plan') {
         const p = planById(id);
         ops = planToBacklog(id);
@@ -905,6 +913,11 @@
 
   SHEETS.plan = id => {
     const p = planById(id); if (!p) return head('삭제된 항목이에요');
+    if (isTodo(p)) return head('', `<input class="sh-title" data-field="ptitle" value="${esc(p.title || '')}" aria-label="제목" enterkeyhint="done">`)
+      + `<p class="muted" style="margin:-4px 0 10px">${dayLabel(p.day)} · 가벼운 할 일 (진행 중 작업엔 안 들어가요)</p>
+      <div class="sh-sec"><label class="toggle"><span>했어요</span><input type="checkbox" data-field="pdone" ${p.done ? 'checked' : ''}></label></div>
+      <div class="sh-sec"><p class="sh-label">다른 요일로 옮기기</p>${days7('plan-move', d => d === p.day)}</div>
+      <div class="sh-actions"><button class="btn danger" type="button" data-act="plan-remove">지우기</button><button class="btn primary" type="button" data-act="close-sheet">완료</button></div>`;
     const t = p.task_id ? taskById(p.task_id) : null;
     const title = planTitle(p);
     return head(esc(title), t ? '' : `<input class="sh-title" data-field="ptitle" value="${esc(title)}" aria-label="제목" enterkeyhint="done">`)
@@ -923,10 +936,10 @@
 
   SHEETS.day = d => {
     const n = S.notes['day:' + d] || {};
-    const evs = eventsOn(d), ps = plansOn(d);
+    const evs = eventsOn(d), ps = workOn(d), todos = plansOn(d).filter(isTodo);
     const list = S.view === 'month' ? `<div class="sh-sec"><p class="sh-label">할 일 · 일정</p>
-        <div class="sheet-list">${evs.map(eventHTML).join('')}<ul class="plain-list">${ps.map(planHTML).join('')}</ul>${!evs.length && !ps.length ? '<p class="empty">아직 없어요</p>' : ''}</div>
-        <form class="quick-add sheet-qa" data-day="${d}"><input type="text" enterkeyhint="done" list="task-titles" autocomplete="off" placeholder="+ 이날 할 일 추가"></form>
+        <div class="sheet-list">${evs.map(eventHTML).join('')}<ul class="plain-list">${ps.map(planHTML).join('')}</ul><ul class="todo-list">${todos.map(todoHTML).join('')}</ul>${!evs.length && !ps.length && !todos.length ? '<p class="empty">아직 없어요</p>' : ''}</div>
+        <form class="quick-add sheet-qa" data-day="${d}"><input type="text" enterkeyhint="done" autocomplete="off" placeholder="+ 가벼운 할 일 (청소·심부름)"></form>
         <div class="row" style="margin-top:10px"><button class="btn sm" type="button" data-act="add-event-on" data-day="${d}">📅 이날 일정 추가</button><button class="btn sm" type="button" data-act="goto-week" data-day="${d}">이 주 보기</button></div></div>` : '';
     return head(dayLabel(d)) + list
       + `<div class="sh-sec"><label class="toggle"><span>🌙 휴식일로 표시</span><input type="checkbox" data-field="rest" ${n.rest ? 'checked' : ''}></label></div>
@@ -1213,7 +1226,7 @@
     const p = planById(S.sheet?.id); if (!p) return;
     const copy = { ...p };
     closeSheet(); const ops = removePlan(p); render(); persist(ops);
-    toast('요일에서 뺐어요', '되돌리기', () => { S.plans.push(copy); render(); persist([{ op: 'insert', table: 'plans', row: planRow(copy) }]); });
+    toast(isTodo(copy) ? '지웠어요' : '요일에서 뺐어요', '되돌리기', () => { S.plans.push(copy); render(); persist([{ op: 'insert', table: 'plans', row: planRow(copy) }]); });
   };
   A['plan-to-task'] = () => {
     const p = planById(S.sheet?.id); if (!p) return;
