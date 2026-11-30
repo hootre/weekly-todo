@@ -501,4 +501,10 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .swipe-prev { animation: swipe-prev .24s ease-out; }
 
 /* 구글 캘린더 색 점 */
+/* 구글 캘린더 색 고르기 (여러 개) */
+.gpick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.gpick button { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px 0 9px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); font-size: 13px; font-weight: 650; color: var(--muted); }
+.gpick button i { width: 12px; height: 12px; border-radius: 50%; background: var(--gc); flex: none; }
+.gpick button.on { color: var(--text); border-color: var(--gc); background: color-mix(in srgb, var(--gc) 20%, var(--surface-2)); }
+.gpick button.on::after { content: "✓"; font-size: 12px; font-weight: 800; color: var(--gc); }
 .gdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--gc, #7986cb); vertical-align: -1px; margin: 0 3px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--gc, #7986cb) 30%, transparent); }

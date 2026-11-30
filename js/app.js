@@ -132,8 +132,10 @@
     }
     if (changed) saveSetting('client_colors', JSON.stringify(map));
   }
-  // 내 일정 색: 설정 안 했으면 1번(라벤더 · 보라미디어 캘린더의 '동준' 색), ''이면 색으로는 안 가져옴
-  const myColor = () => { const v = S.settings.cal_color; return v == null ? '1' : (gcolor(String(v)) ? String(v) : ''); };
+  // 내 일정 색 (여러 개 · 쉼표로 저장, 예 "1,7"): 설정 안 했으면 1번(라벤더 · 보라미디어 캘린더의 '동준' 색), ''이면 색으로는 안 가져옴
+  const myColors = () => { const v = S.settings.cal_color; return v == null ? ['1'] : [...new Set(String(v).split(',').map(x => x.trim()).filter(x => gcolor(x)))]; };
+  // 앱에서 구글 캘린더에 추가할 때 기본 색 = 처음 고른 색
+  const myColor = () => myColors()[0] || '';
   const gasUrl = () => String(S.settings.gas_url || '').trim();
   const gasLinked = () => !!(gasUrl() && String(S.settings.gas_token || '').trim());
   const compactTitle = s => String(s).replace(/_[^_]*$/, m => (keywords().some(k => m.includes(k)) ? '' : m)).trim();
@@ -503,8 +505,10 @@
   async function fetchCalendarRows(from, to) {
     const kws = keywords();
     if (gasLinked()) {
-      const d = await gasCall({ action: 'list', from, to, color: myColor(), keywords: kws });
-      return (d.events || []).filter(e => e.title && e.start).map(e => ({
+      // 연결 스크립트는 한 번에 색 하나만 받아서, 고른 색마다 따로 읽고 합침 (키워드는 첫 요청에만 · 겹치는 일정은 뒤에서 하나로)
+      const colors = myColors(), reqs = colors.length ? colors.map((color, i) => ({ color, keywords: i ? [] : kws })) : [{ color: '', keywords: kws }];
+      const res = await Promise.all(reqs.map(r => gasCall({ action: 'list', from, to, ...r })));
+      return res.flatMap(d => d.events || []).filter(e => e.title && e.start).map(e => ({
         ext_id: 'gcal:' + e.id + (e.recurring ? '#' + e.start : ''), title: String(e.title).trim(),
         start: e.start, end: e.end && e.end >= e.start ? e.end : e.start, location: e.location, description: e.description }));
     }
@@ -583,7 +587,7 @@
     }
     // 구글 캘린더에는 '내 일정 색'으로 칠해요 (팀 캘린더 색 규칙 유지). 클라이언트 색은 앱 안에서만.
     const data = await gasCall({ action: 'add', title, start: ev.date, end: ev.end && ev.end > ev.date ? ev.end : null,
-      startTime: ev.st || null, endTime: ev.st ? (ev.et || plus2h(ev.st)) : null, location: ev.loc || '', description: ev.memo || '', color: myColor() || null });
+      startTime: ev.st || null, endTime: ev.st ? (ev.et || plus2h(ev.st)) : null, location: ev.loc || '', description: ev.memo || '', color: (myColors().includes(ev.color) ? ev.color : myColor()) || null });
     const row = { ext_id: 'gcal:' + data.id, title, project: bracketProject(title), due_date: ev.date,
       end_date: ev.end && ev.end > ev.date ? ev.end : ev.date, location: ev.loc || null, detail: ev.memo || null, source: 'gcal' };
     const r = await sb.from('tasks').upsert(row, { onConflict: 'ext_id' });
@@ -973,7 +977,7 @@
     const tabs = `<div class="tabs"><button type="button" data-act="add-mode" data-v="task" class="${mode === 'task' ? 'on' : ''}">할 일</button><button type="button" data-act="add-mode" data-v="event" class="${mode === 'event' ? 'on' : ''}">📅 구글 캘린더 일정</button></div>`;
     if (mode === 'event') {
       const ev = ctx.ev || (ctx.ev = { date: today() });
-      const linked = gasLinked(), gc = gcolor(myColor());
+      const linked = gasLinked(), mcs = myColors(), evc = mcs.includes(ev.color) ? ev.color : myColor(), gc = gcolor(evc);
       return head('추가') + tabs
         + `<label class="field"><span>제목 · 맨 앞 [클라이언트], 개인 일정은 [개인]</span><input data-ef="title" value="${esc(ev.title || '')}" placeholder="예: [교촌] 신메뉴 촬영" enterkeyhint="done"></label>
         <p class="final-title" id="final-title"></p>
@@ -987,6 +991,7 @@
         </div>
         <label class="field"><span>장소 (선택)</span><input data-ef="loc" value="${esc(ev.loc || '')}" placeholder="예: 일산 킨텍스"></label>
         <div class="sh-sec"><label class="field"><span>메모 (선택)</span><textarea data-ef="memo" data-autosize rows="2" placeholder="인력, 장비, 노션 링크 등">${esc(ev.memo || '')}</textarea></label></div>
+        ${linked && mcs.length > 1 ? `<div class="sh-sec"><p class="sh-label">구글 캘린더 색</p><div class="gpick">${mcs.map(id => { const g = gcolor(id); return `<button type="button" data-act="ev-color" data-id="${id}" class="${id === evc ? 'on' : ''}" style="--gc:${g[2]}" aria-pressed="${id === evc}"><i></i>${g[1]}</button>`; }).join('')}</div></div>` : ''}
         <div class="notice ${linked ? '' : 'warn'}">${linked
           ? `구글 캘린더에 <b>바로 추가</b>돼요${gc ? ` (<span class="gdot" style="--gc:${gc[2]}"></span>${gc[1]} 색)` : ''}. 추가만 가능하고, 앱에서 지워도 구글 캘린더 일정은 <b>절대 지워지지 않아요.</b>`
           : '아직 바로 추가 연결 전이라, 누르면 <b>구글 캘린더 창</b>이 열려요. 거기서 저장을 눌러주세요. (설정에서 연결하면 바로 추가돼요)'}</div>
@@ -1028,7 +1033,7 @@
     const synced = S.settings.cal_synced_at ? new Date(S.settings.cal_synced_at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '아직 없음';
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !navigator.standalone;
     const theme = ls.get('weekly-theme', 'dark');
-    const mc = myColor(), gc = gcolor(mc), clients = allClients();
+    const mcs = myColors(), gc = gcolor(myColor()), clients = allClients();
     return head('설정')
       + `<div class="sh-sec"><label class="field"><span>내 이름</span><input data-field="myname" value="${esc(S.me?.display_name || '')}" placeholder="예: 동준"></label>
         <p class="hint">${esc(S.session?.user.email || '')}</p></div>
@@ -1039,8 +1044,9 @@
       <div class="sh-sec"><p class="sh-label">📅 구글 캘린더 연결 <span>· 읽기 + 추가만, 삭제 없음</span></p>
         <label class="field"><span>연결 주소 (Apps Script 웹앱 URL)</span><input type="password" data-field="gas_url" value="${esc(S.settings.gas_url || '')}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></label>
         <label class="field" style="margin-top:8px"><span>연결 비밀키 (스크립트의 TOKEN과 같은 값)</span><input type="password" data-field="gas_token" value="${esc(S.settings.gas_token || '')}" autocomplete="off" spellcheck="false"></label>
-        <label class="field" style="margin-top:8px"><span>내 일정 색 · 이 색 일정은 전부 가져와요 ${gc ? `<span class="gdot" style="--gc:${gc[2]}"></span>` : ''}</span>
-          <select data-field="cal_color"><option value="" ${mc ? '' : 'selected'}>색으로는 안 가져오기</option>${GCOLORS.map(([id, name]) => `<option value="${id}" ${mc === id ? 'selected' : ''}>${id}. ${name}${id === '1' ? ' (보라미디어 캘린더의 동준 색)' : ''}</option>`).join('')}</select></label>
+        <div class="field" style="margin-top:8px"><span>내 일정 색 · 고른 색 일정은 전부 가져와요 (여러 개 고를 수 있어요)</span>
+          <div class="gpick">${GCOLORS.map(([id, name, hex]) => { const on = mcs.includes(id); return `<button type="button" data-act="cal-color" data-id="${id}" class="${on ? 'on' : ''}" style="--gc:${hex}" aria-pressed="${on}"><i></i>${name}</button>`; }).join('')}</div>
+          <p class="hint" style="margin-top:6px">${mcs.length ? `지금 <b>${mcs.map(id => gcolor(id)[1]).join(' · ')}</b> 일정을 가져와요. 앱에서 추가하는 일정은 기본으로 <span class="gdot" style="--gc:${gc[2]}"></span>${gc[1]}(처음 고른 색)으로 들어가요.` : '색으로는 안 가져와요 · 아래 키워드로만 가져와요.'} 라벤더 = 보라미디어 캘린더의 동준 색</p></div>
         <label class="field" style="margin-top:8px"><span>내 일정 키워드 · 제목에 들어가면 가져와요 (쉼표로 여러 개)</span><input data-field="cal_keyword" value="${esc(S.settings.cal_keyword || '동준')}"></label>
         <div class="row" style="margin-top:8px"><button class="btn" type="button" data-act="gas-test">연결 테스트</button><button class="btn" type="button" data-act="cal-sync">지금 동기화</button></div>
         <p class="hint">마지막 동기화: ${synced} · 앱을 열 때 3시간마다 자동으로 가져와요. 앱에서 추가한 일정은 구글 캘린더에 내 일정 색으로 들어가요.</p>
@@ -1248,6 +1254,19 @@
     persistSeq(tasks.map(t => ({ op: 'insert', table: 'tasks', row: taskRow(t) })), planOps);
     toast(target ? `${tasks.length}개를 ${dowOf(target)}요일에 추가했어요` : `${tasks.length}개를 할 일에 추가했어요`);
   };
+  // 설정: 색 켜고 끄기 → 저장, 마지막으로 누르고 잠깐 뒤에 한 번만 다시 가져오기
+  let calColorTimer;
+  A['cal-color'] = a => {
+    const id = a.dataset.id, cur = myColors();
+    saveSetting('cal_color', (cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]).join(','));
+    refreshSheet();
+    clearTimeout(calColorTimer);
+    calColorTimer = setTimeout(function run() {
+      if (S.syncing) { calColorTimer = setTimeout(run, 800); return; }
+      if (gasLinked() || S.settings.ics_url) syncCalendar(true);
+    }, 1500);
+  };
+  A['ev-color'] = a => { if (!S.sheet?.ev) return; readEv(); S.sheet.ev.color = a.dataset.id; refreshSheet(); };
   A['cal-submit'] = async a => {
     const ev = readEv(); if (!ev) return;
     if (!ev.title) { toast('제목을 입력해주세요'); $('[data-ef="title"]')?.focus(); return; }

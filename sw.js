@@ -1,6 +1,6 @@
 // 위클리 service worker — 네트워크 우선, 오프라인이면 캐시
-const CACHE = 'weekly-v18';
-const SHELL = ['./', 'index.html', 'css/app.css?v=18', 'js/app.js?v=18', 'js/config.js?v=18', 'vendor/supabase.js', 'vendor/Sortable.min.js', 'icons/icon.svg', 'manifest.webmanifest'];
+const CACHE = 'weekly-v19';
+const SHELL = ['./', 'index.html', 'css/app.css?v=19', 'js/app.js?v=19', 'js/config.js?v=19', 'vendor/supabase.js', 'vendor/Sortable.min.js', 'icons/icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
