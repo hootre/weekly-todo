@@ -508,9 +508,11 @@
       // 연결 스크립트는 한 번에 색 하나만 받아서, 고른 색마다 따로 읽고 합침 (키워드는 첫 요청에만 · 겹치는 일정은 뒤에서 하나로)
       const colors = myColors(), reqs = colors.length ? colors.map((color, i) => ({ color, keywords: i ? [] : kws })) : [{ color: '', keywords: kws }];
       const res = await Promise.all(reqs.map(r => gasCall({ action: 'list', from, to, ...r })));
-      return res.flatMap(d => d.events || []).filter(e => e.title && e.start).map(e => ({
+      const turnedOn = S.colorRestore || new Set();
+      return res.flatMap((d, i) => (d.events || []).map(e => ({ ...e, restore: e.by === 'color' && turnedOn.has(reqs[i].color) })))
+        .filter(e => e.title && e.start).map(e => ({
         ext_id: 'gcal:' + e.id + (e.recurring ? '#' + e.start : ''), title: String(e.title).trim(),
-        start: e.start, end: e.end && e.end >= e.start ? e.end : e.start, location: e.location, description: e.description }));
+        start: e.start, end: e.end && e.end >= e.start ? e.end : e.start, location: e.location, description: e.description, restore: e.restore }));
     }
     const { data, error } = await sb.rpc('fetch_ics');
     if (error) throw error;
@@ -526,8 +528,9 @@
     if (manual) toast('구글 캘린더에서 가져오는 중…');
     try {
       const from = ymd(addDays(new Date(), -14)), to = ymd(addDays(new Date(), 180));
-      const seen = new Map();
+      const seen = new Map(), restore = new Set();
       (await fetchCalendarRows(from, to)).forEach(e => {
+        if (e.restore) restore.add(e.ext_id);
         seen.set(e.ext_id, { ext_id: e.ext_id, title: e.title, project: bracketProject(e.title), due_date: e.start, end_date: e.end || e.start,
           location: e.location || null, detail: e.description ? String(e.description).slice(0, 4000) : null, source: 'gcal' });
       });
@@ -544,6 +547,13 @@
         const r = await sb.from('tasks').update({ archived: false, kind: null }).eq('kind', 'gone').in('ext_id', fresh.slice(i, i + 50).map(x => x.ext_id));
         if (r.error) throw r.error;
       }
+      // 설정에서 방금 켠 색: 그 색 일정 중 앱에서 숨겨져 있던 것도 다시 보이게 (예전에 색을 하나만 고를 때 바꾸면서 숨겨진 것들). 완료로 보관한 건 그대로
+      const back = fresh.map(x => x.ext_id).filter(id => restore.has(id));
+      for (let i = 0; i < back.length; i += 50) {
+        const r = await sb.from('tasks').update({ archived: false, kind: null }).eq('archived', true).or('status.is.null,status.neq.완료').in('ext_id', back.slice(i, i + 50));
+        if (r.error) throw r.error;
+      }
+      S.colorRestore = null;
       const gone = S.tasks.filter(t => t.source === 'gcal' && t.due_date >= from && t.due_date <= to && !seen.has(t.ext_id)).map(t => t.id);
       if (gone.length) await sb.from('tasks').update({ archived: true, kind: 'gone' }).in('id', gone); // 동기화가 숨김 표시
       await saveSetting('cal_synced_at', new Date().toISOString());
@@ -1262,8 +1272,10 @@
   // 설정: 색 켜고 끄기 → 저장, 마지막으로 누르고 잠깐 뒤에 한 번만 다시 가져오기
   let calColorTimer;
   A['cal-color'] = a => {
-    const id = a.dataset.id, cur = myColors();
-    saveSetting('cal_color', (cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]).join(','));
+    const id = a.dataset.id, cur = myColors(), on = !cur.includes(id);
+    S.colorRestore = S.colorRestore || new Set();
+    if (on) S.colorRestore.add(id); else S.colorRestore.delete(id);
+    saveSetting('cal_color', (on ? [...cur, id] : cur.filter(x => x !== id)).join(','));
     refreshSheet();
     clearTimeout(calColorTimer);
     calColorTimer = setTimeout(function run() {
