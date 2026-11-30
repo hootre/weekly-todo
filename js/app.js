@@ -539,8 +539,13 @@
         if (!group.length) continue;
         const r = await sb.from('tasks').upsert(group, { onConflict: 'ext_id' }); if (r.error) throw r.error;
       }
+      // 다시 나타난 일정(색을 껐다 다시 켠 경우 등): 동기화가 숨겼던 것만 다시 보이게. 내가 '앱에서 숨기기' 한 건 그대로
+      for (let i = 0; i < fresh.length; i += 50) {
+        const r = await sb.from('tasks').update({ archived: false, kind: null }).eq('kind', 'gone').in('ext_id', fresh.slice(i, i + 50).map(x => x.ext_id));
+        if (r.error) throw r.error;
+      }
       const gone = S.tasks.filter(t => t.source === 'gcal' && t.due_date >= from && t.due_date <= to && !seen.has(t.ext_id)).map(t => t.id);
-      if (gone.length) await sb.from('tasks').update({ archived: true }).in('id', gone);
+      if (gone.length) await sb.from('tasks').update({ archived: true, kind: 'gone' }).in('id', gone); // 동기화가 숨김 표시
       await saveSetting('cal_synced_at', new Date().toISOString());
       if (manual) toast(`캘린더 일정 ${rows.length}개를 동기화했어요` + (fresh.length ? ` · 새로 ${fresh.length}개` : ''));
       else if (fresh.length) toast(`구글 캘린더에서 새 일정 ${fresh.length}개를 가져왔어요`);
